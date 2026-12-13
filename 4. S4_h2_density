@@ -1,0 +1,36 @@
+library(coda)
+
+base <- "short_long_threshold_nu1000_2026-12-08"
+
+# Regrouper les 3 chaînes
+h2 <- unlist(lapply(1:3, function(i) {
+  readRDS(file.path(
+    base, paste0("animal_regions_chain", i), "posterior.rds"
+  ))$h2
+}))
+
+moyenne <- mean(h2)
+mediane <- median(h2)
+hpd <- HPDinterval(as.mcmc(h2), prob = 0.95)[1, ]
+d <- density(h2, from = 0, to = 1, n = 2048)
+
+pdf("S4_h2_density_2026-12-08.pdf", width = 10, height = 6)
+plot(d, xlim = c(0, 1), ylim = c(0, max(d$y) * 1.2),
+     lwd = 2, col = "firebrick3", xlab = expression(h^2),
+     ylab = "Posterior density", main = "S4 - Heritability (updated pedigree)")
+polygon(c(d$x[1], d$x, tail(d$x, 1)), c(0, d$y, 0),
+        col = adjustcolor("firebrick3", alpha.f = 0.20), border = NA)
+lines(d, col = "firebrick3", lwd = 2)
+abline(v = hpd, col = "firebrick3", lty = 1, lwd = 2)
+abline(v = moyenne, col = "black", lty = 2, lwd = 2)
+abline(v = mediane, col = "black", lty = 3, lwd = 2)
+legend("topleft",
+       legend = c(sprintf("Mean = %.3f", moyenne),
+                  sprintf("Median = %.3f", mediane),
+                  sprintf("95%% HPD = [%.3f, %.3f]", hpd[1], hpd[2])),
+       col = c("black", "black", "firebrick3"),
+       lty = c(2, 3, 1), lwd = 2, bty = "n")
+dev.off()
+cat("Mean:", moyenne, "\n")
+cat("Median:", mediane, "\n")
+cat("95% HPD:", hpd, "\n")
