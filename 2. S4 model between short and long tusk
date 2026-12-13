@@ -1,0 +1,342 @@
+# Re-run of original S4 14_short_long_threshold_nu1000.R with new 2026-12-08 data.
+# The model, priors, MCMC settings and formula for h2 are unchanged.
+# ============================================================
+# HERITABILITY: SHORT-TUSK VS LONG-TUSK
+# Model A: animal
+# Model B: animal + regions
+# ============================================================
+
+library(MCMCglmm)
+library(coda)
+
+args <- commandArgs(trailingOnly = TRUE)
+
+if (length(args) != 2L) {
+  stop("Usage: Rscript 44_S4_models_2026-12-08.R MODEL CHAIN")
+}
+
+model_name <- args[1]
+chain_id <- suppressWarnings(as.integer(args[2]))
+
+if (!(model_name %in% c("animal", "animal_regions")) ||
+    is.na(chain_id) || !(chain_id %in% 1:3)) {
+  stop("MODEL must be animal or animal_regions; CHAIN must be 1, 2, or 3")
+}
+
+seed <- 20261208L +
+  1000L * match(model_name, c("animal", "animal_regions")) +
+  chain_id
+
+set.seed(seed)
+
+run_name <- paste0(model_name, "_chain", chain_id)
+outdir <- file.path("short_long_threshold_nu1000_2026-12-08", run_name)
+
+dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
+if (file.exists(file.path(outdir, "model.rds"))) {
+  stop("Existing results detected; refusing to overwrite: ", outdir)
+}
+
+cat("RUN:", run_name, "\n")
+cat("SEED:", seed, "\n")
+
+# ============================================================
+# 1. Load phenotype data
+# ============================================================
+
+d <- read.csv(
+  "short_long_threshold_nu1000_2026-12-08/INPUTS/Tusk_short_long_males_2026-12-08.csv",
+  stringsAsFactors = FALSE,
+  colClasses = c(
+    animal = "character",
+    dam = "character",
+    sire = "character"
+  ),
+  na.strings = c("", "NA", "NULL")
+)
+
+clean_id <- function(x) {
+  x <- trimws(as.character(x))
+  x[x %in% c("", "NA", "NULL")] <- NA_character_
+  x
+}
+
+d$animal <- clean_id(d$animal)
+d$dam <- clean_id(d$dam)
+d$sire <- clean_id(d$sire)
+
+d$regions <- trimws(as.character(d$regions))
+d$regions[d$regions %in% c("", "NA", "NULL")] <- NA_character_
+
+# Preserve original phenotype codes 1 and 2
+d$tusk_offspring <- factor(
+  as.character(d$tusk_offspring),
+  levels = c("1", "2")
+)
+
+d$animal <- factor(d$animal)
+d$regions <- droplevels(factor(d$regions))
+
+stopifnot(
+  nrow(d) == 1948L,
+  sum(d$tusk_offspring == "1") == 362L,
+  sum(d$tusk_offspring == "2") == 1586L,
+  nlevels(d$regions) == 57L,
+  !anyNA(d$animal),
+  !anyNA(d$regions),
+  !anyNA(d$tusk_offspring),
+  !anyDuplicated(d$animal)
+)
+
+cat("\nPHENOTYPES:\n")
+print(table(d$tusk_offspring))
+cat("REGIONS:", nlevels(d$regions), "\n")
+
+# ============================================================
+# 2. Load complete pedigree
+# ============================================================
+
+ped <- read.csv(
+  "short_long_threshold_nu1000_2026-12-08/INPUTS/Tusk_full_pedigree_2026-12-08.csv",
+  stringsAsFactors = FALSE,
+  colClasses = "character",
+  na.strings = c("", "NA", "NULL")
+)
+
+ped <- ped[, c("animal", "dam", "sire")]
+
+for (v in names(ped)) {
+  ped[[v]] <- clean_id(ped[[v]])
+}
+
+ped <- ped[!is.na(ped$animal), , drop = FALSE]
+
+if (anyDuplicated(ped$animal)) {
+  stop("Duplicate animal IDs in pedigree")
+}
+
+# Add missing parent records as founders
+parents <- unique(c(
+  na.omit(ped$dam),
+  na.omit(ped$sire)
+))
+
+missing_parents <- setdiff(parents, ped$animal)
+
+if (length(missing_parents) > 0L) {
+  founders <- data.frame(
+    animal = missing_parents,
+    dam = NA_character_,
+    sire = NA_character_
+  )
+
+  ped <- rbind(founders, ped)
+}
+
+if (!all(as.character(d$animal) %in% ped$animal)) {
+  stop("Some phenotyped males are absent from pedigree")
+}
+
+# ============================================================
+# 3. Order pedigree: parents before descendants
+# ============================================================
+
+remaining <- ped
+ordered <- vector("list", 0L)
+processed <- character(0)
+
+while (nrow(remaining) > 0L) {
+
+  eligible <- (
+    is.na(remaining$dam) |
+      remaining$dam %in% processed
+  ) & (
+    is.na(remaining$sire) |
+      remaining$sire %in% processed
+  )
+
+  if (!any(eligible)) {
+    stop("Pedigree cannot be ordered: possible cycle")
+  }
+
+  batch <- remaining[eligible, , drop = FALSE]
+
+  ordered[[length(ordered) + 1L]] <- batch
+  processed <- c(processed, batch$animal)
+  remaining <- remaining[!eligible, , drop = FALSE]
+}
+
+ped <- do.call(rbind, ordered)
+rownames(ped) <- NULL
+
+cat("PEDIGREE SIZE:", nrow(ped), "\n")
+
+# ============================================================
+# 4. Prior and model structure
+# ============================================================
+
+G_prior <- list(
+  V = 1,
+  nu = 1000,
+  alpha.mu = 0,
+  alpha.V = 1
+)
+
+if (model_name == "animal") {
+
+  random_formula <- ~ animal
+
+  prior <- list(
+    R = list(V = 1, fix = 1),
+    G = list(G1 = G_prior)
+  )
+
+} else {
+
+  random_formula <- ~ animal + regions
+
+  prior <- list(
+    R = list(V = 1, fix = 1),
+    G = list(
+      G1 = G_prior,
+      G2 = G_prior
+    )
+  )
+}
+
+cat("\nPRIORS:\n")
+print(prior)
+
+# ============================================================
+# 5. MCMC settings
+# ============================================================
+
+nitt <- 1050000L
+burnin <- 50000L
+thin <- 100L
+
+cat("\nMCMC SETTINGS:\n")
+cat("nitt:", nitt, "\n")
+cat("burnin:", burnin, "\n")
+cat("thin:", thin, "\n")
+
+# ============================================================
+# 6. Fit model
+# ============================================================
+
+fit <- MCMCglmm(
+  tusk_offspring ~ 1,
+  random = random_formula,
+  family = "threshold",
+  pedigree = ped,
+  data = d,
+  prior = prior,
+  nitt = nitt,
+  burnin = burnin,
+  thin = thin,
+  verbose = FALSE
+)
+
+saveRDS(
+  fit,
+  file.path(outdir, "model.rds")
+)
+
+capture.output(
+  summary(fit),
+  file = file.path(outdir, "model_summary.txt")
+)
+
+capture.output(sessionInfo(), file = file.path(outdir, "sessionInfo.txt"))
+
+# ============================================================
+# 7. Posterior summaries
+# ============================================================
+
+Va <- as.numeric(fit$VCV[, "animal"])
+Vunits <- as.numeric(fit$VCV[, "units"])
+
+if (model_name == "animal_regions") {
+  Vregions <- as.numeric(fit$VCV[, "regions"])
+} else {
+  Vregions <- rep(0, length(Va))
+}
+
+# Provisional latent-scale convention.
+# Recheck its biological interpretation before publication.
+h2 <- Va / (Va + Vregions + Vunits)
+
+posterior <- data.frame(
+  Va = Va,
+  Vregions = Vregions,
+  Vunits = Vunits,
+  Intercept = as.numeric(fit$Sol[, "(Intercept)"]),
+  h2 = h2
+)
+
+saveRDS(
+  posterior,
+  file.path(outdir, "posterior.rds")
+)
+
+parameters <- c("Va", "Intercept", "h2")
+
+if (model_name == "animal_regions") {
+  parameters <- c("Va", "Vregions", "Intercept", "h2")
+}
+
+summarize_parameter <- function(x, parameter) {
+
+  hpd <- HPDinterval(as.mcmc(x), prob = 0.95)
+
+  data.frame(
+    model = model_name,
+    chain = chain_id,
+    parameter = parameter,
+    mean = mean(x),
+    median = median(x),
+    sd = sd(x),
+    HPD_lower = hpd[1, "lower"],
+    HPD_upper = hpd[1, "upper"],
+    ESS = as.numeric(effectiveSize(as.mcmc(x)))
+  )
+}
+
+diagnostics <- do.call(
+  rbind,
+  lapply(parameters, function(p) {
+    summarize_parameter(posterior[[p]], p)
+  })
+)
+
+write.table(
+  diagnostics,
+  file.path(outdir, "diagnostics.tsv"),
+  sep = "\t",
+  quote = FALSE,
+  row.names = FALSE
+)
+
+saveRDS(
+  list(
+    model = model_name,
+    chain = chain_id,
+    seed = seed,
+    n = nrow(d),
+    phenotype_counts = table(d$tusk_offspring),
+    n_regions = nlevels(d$regions),
+    pedigree_size = nrow(ped),
+    prior = prior,
+    nitt = nitt,
+    burnin = burnin,
+    thin = thin,
+    h2_convention =
+      "Va / (Va + Vregions + Vunits)"
+  ),
+  file.path(outdir, "metadata.rds")
+)
+
+cat("\nDIAGNOSTICS:\n")
+print(diagnostics)
+
+cat("\nCOMPLETED:", run_name, "\n")
