@@ -1,0 +1,203 @@
+# ==============================================================
+# S4 2026-12-08 — SUPPLEMENTARY MCMC DIAGNOSTICS
+# Model: animal + regions (ONLY), three independent chains
+# Input: existing posterior.rds files. No MCMC model is rerun.
+# Output: 3 vector PDFs + one TSV table.
+# Run from the Heritability working directory on Roihu:
+#   module load r-env
+#   Rscript 52_S4_supplementary_MCMC_diagnostics_2026-12-08.R
+# ==============================================================
+
+suppressPackageStartupMessages(library(coda))
+
+root <- "short_long_threshold_nu1000_2026-12-08"
+outdir <- file.path(root, "SUPPLEMENTARY_DIAGNOSTICS")
+dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
+
+params <- c("Va", "Vregions", "Intercept", "h2")
+labels <- c(
+  Va = "Additive genetic variance (Va)",
+  Vregions = "Geographical region variance (Vregions)",
+  Intercept = "Intercept (latent scale)",
+  h2 = "Heritability (h2, latent scale)"
+)
+
+paths <- file.path(root, paste0("animal_regions_chain", 1:3), "posterior.rds")
+if (!all(file.exists(paths))) {
+  stop("Missing required posterior files: ",
+       paste(paths[!file.exists(paths)], collapse = ", "))
+}
+
+chains <- lapply(paths, readRDS)
+for (i in seq_along(chains)) {
+  d <- chains[[i]]
+  if (!is.data.frame(d) || !all(params %in% names(d))) {
+    stop("Chain ", i, " must be a data.frame with columns: ",
+         paste(params, collapse = ", "))
+  }
+  if (nrow(d) < 1000L || anyNA(d[, params, drop = FALSE]) ||
+      any(!is.finite(as.matrix(d[, params, drop = FALSE])))) {
+    stop("Chain ", i, " has too few samples or non-finite parameters")
+  }
+  message("Chain ", i, ": ", nrow(d), " post-burn-in samples")
+}
+if (length(unique(vapply(chains, nrow, integer(1)))) != 1L) {
+  stop("The three chains do not contain the same number of draws")
+}
+
+# Compute statistics from the saved posterior samples (rather than
+# copying rounded values from previous reports).
+mcmcs <- coda::mcmc.list(lapply(chains, function(x) {
+  coda::as.mcmc(as.matrix(x[, params, drop = FALSE]))
+}))
+psrf <- coda::gelman.diag(mcmcs, autoburnin = FALSE,
+                         multivariate = FALSE)$psrf
+
+summary_table <- do.call(rbind, lapply(params, function(p) {
+  ess <- vapply(chains, function(x) {
+    as.numeric(coda::effectiveSize(coda::as.mcmc(x[[p]])))
+  }, numeric(1))
+  data.frame(
+    parameter = p,
+    Rhat = unname(psrf[p, "Point est."]),
+    Rhat_upper_95CI = unname(psrf[p, "Upper C.I."]),
+    ESS_chain1 = ess[1],
+    ESS_chain2 = ess[2],
+    ESS_chain3 = ess[3],
+    ESS_min = min(ess),
+    ESS_max = max(ess),
+    n_saved_draws_per_chain = nrow(chains[[1]]),
+    stringsAsFactors = FALSE
+  )
+}))
+
+write.table(summary_table,
+            file.path(outdir, "S4_MCMC_convergence_summary.tsv"),
+            sep = "\t", quote = FALSE, row.names = FALSE)
+print(summary_table, row.names = FALSE, digits = 4)
+
+col_chain <- c("#2166AC", "#D6604D", "#238B45")
+col_trace <- grDevices::adjustcolor(col_chain, alpha.f = 0.7)
+
+pretty_parameter <- function(p) labels[[p]]
+
+# One trace / density pair for each parameter. Rhat and chain ESS are
+# recorded in the subtitle of the TRACE panel; no bar-chart of ESS.
+plot_trace_density <- function(p) {
+  x <- lapply(chains, function(z) as.numeric(z[[p]]))
+  allx <- unlist(x, use.names = FALSE)
+  y_limits <- range(allx, finite = TRUE)
+  if (diff(y_limits) == 0) {
+    y_limits <- y_limits + c(-1, 1) * max(0.01, abs(y_limits[1]) * 0.05)
+  }
+
+  r <- summary_table[summary_table$parameter == p, , drop = FALSE]
+  title_stats <- sprintf("R-hat = %.3f (upper CI %.3f)  |  ESS = %d / %d / %d",
+                         r$Rhat, r$Rhat_upper_95CI,
+                         round(r$ESS_chain1), round(r$ESS_chain2),
+                         round(r$ESS_chain3))
+
+  # Left: all actual retained samples, with no thinning for plotting.
+  n <- length(x[[1]])
+  plot(seq_len(n), x[[1]], type = "l", col = col_trace[1],
+       lwd = 0.45, ylim = y_limits,
+       xlab = "Saved posterior sample (after burn-in)",
+       ylab = pretty_parameter(p), main = "Trace plots", cex.main = 1.05)
+  lines(seq_len(n), x[[2]], col = col_trace[2], lwd = 0.45)
+  lines(seq_len(n), x[[3]], col = col_trace[3], lwd = 0.45)
+  mtext(title_stats, side = 3, line = 0.35, cex = 0.70)
+  box()
+
+  # Right: chain-specific marginal posterior densities.
+  dens <- lapply(x, function(v) {
+    if (p == "h2") {
+      stats::density(v, from = 0, to = 1, n = 2048)
+    } else if (p %in% c("Va", "Vregions")) {
+      stats::density(v, from = 0, to = max(allx) * 1.02, n = 2048)
+    } else {
+      stats::density(v, n = 2048)
+    }
+  })
+  max_y <- max(vapply(dens, function(z) max(z$y), numeric(1)))
+  limits_x <- if (p == "h2") c(0, 1) else range(unlist(lapply(dens, `[[`, "x")))
+  plot(dens[[1]], col = col_chain[1], lwd = 2.0,
+       xlim = limits_x, ylim = c(0, max_y * 1.04),
+       main = "Marginal posterior densities", xlab = pretty_parameter(p),
+       ylab = "Posterior density", cex.main = 1.05)
+  lines(dens[[2]], col = col_chain[2], lwd = 2.0)
+  lines(dens[[3]], col = col_chain[3], lwd = 2.0)
+  box()
+}
+
+make_trace_pdf <- function(filename, parameter_subset, subtitle) {
+  grDevices::pdf(file.path(outdir, filename), width = 13, height = 8.6,
+                 paper = "special", useDingbats = FALSE)
+  op <- par(no.readonly = TRUE)
+  on.exit({ par(op); grDevices::dev.off() }, add = TRUE)
+  layout(matrix(1:4, nrow = 2, byrow = TRUE), widths = c(1.65, 1.0))
+  par(mar = c(4.1, 4.7, 3.2, 1.1), oma = c(2.2, 0.2, 2.6, 0.2),
+      mgp = c(2.45, 0.7, 0), tck = -0.02, las = 1, cex.axis = 0.87,
+      cex.lab = 0.90)
+  for (p in parameter_subset) plot_trace_density(p)
+  mtext(subtitle, side = 3, outer = TRUE, line = 0.9, font = 2,
+        cex = 1.25)
+  mtext("Blue: chain 1     Orange: chain 2     Green: chain 3  |  10,000 retained samples per chain",
+        side = 1, outer = TRUE, line = 0.65, cex = 0.86)
+  invisible(TRUE)
+}
+
+make_trace_pdf(
+  "S4_SuppFig_S1_trace_density_variances.pdf",
+  c("Va", "Vregions"),
+  "S4 animal + regions: variance-component convergence"
+)
+make_trace_pdf(
+  "S4_SuppFig_S2_trace_density_intercept_h2.pdf",
+  c("Intercept", "h2"),
+  "S4 animal + regions: intercept and heritability convergence"
+)
+
+# Additional check: chain-specific autocorrelation, lags based on
+# SAVED samples (one saved sample = 100 MCMC iterations).
+make_acf_pdf <- function(filename, lag_max = 50L) {
+  grDevices::pdf(file.path(outdir, filename), width = 12.5, height = 8.5,
+                 paper = "special", useDingbats = FALSE)
+  op <- par(no.readonly = TRUE)
+  on.exit({ par(op); grDevices::dev.off() }, add = TRUE)
+  par(mfrow = c(2, 2), mar = c(4.2, 4.5, 3, 1.2),
+      oma = c(2.5, 0.3, 2.0, 0.3), mgp = c(2.45, 0.7, 0),
+      las = 1, cex.axis = 0.88, cex.lab = 0.92)
+  for (p in params) {
+    acfs <- lapply(chains, function(z) {
+      # Returned lags start at zero. Exclude lag 0 (always 1).
+      ac <- stats::acf(z[[p]], lag.max = lag_max, plot = FALSE)
+      as.numeric(ac$acf)[-1]
+    })
+    vals <- unlist(acfs, use.names = FALSE)
+    lim <- range(c(0, vals), finite = TRUE)
+    pad <- max(0.02, diff(lim) * 0.06)
+    lim <- lim + c(-pad, pad)
+    plot(seq_len(lag_max), acfs[[1]], type = "l",
+         col = col_chain[1], lwd = 1.8,
+         ylim = lim, xlab = "Lag (saved posterior samples)",
+         ylab = "Autocorrelation", main = pretty_parameter(p),
+         cex.main = 1.02)
+    abline(h = 0, col = "grey75", lty = 2)
+    lines(seq_len(lag_max), acfs[[2]], col = col_chain[2], lwd = 1.8)
+    lines(seq_len(lag_max), acfs[[3]], col = col_chain[3], lwd = 1.8)
+    box()
+  }
+  mtext("S4 animal + regions: posterior autocorrelation",
+        side = 3, outer = TRUE, line = 0.5, font = 2, cex = 1.2)
+  mtext("Blue: chain 1     Orange: chain 2     Green: chain 3  |  One saved lag = 100 MCMC iterations",
+        side = 1, outer = TRUE, line = 0.8, cex = 0.85)
+  invisible(TRUE)
+}
+
+make_acf_pdf("S4_SuppFig_S3_autocorrelation.pdf")
+
+cat("\nFigures and table saved in: ", outdir, "\n", sep = "")
+cat("  S4_SuppFig_S1_trace_density_variances.pdf\n")
+cat("  S4_SuppFig_S2_trace_density_intercept_h2.pdf\n")
+cat("  S4_SuppFig_S3_autocorrelation.pdf\n")
+cat("  S4_MCMC_convergence_summary.tsv\n")
