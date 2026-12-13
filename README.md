@@ -3,7 +3,7 @@
 
 
 
-<img width="515" height="470" alt="image" src="https://github.com/Hohugu/Genomic-on-Asian-elephant-Tusk/blob/07.Pedigree-Heritability/S4 - Heritability Density Plot.png" />
+<img width="515" height="470" alt="image" src="https://github.com/Hohugu/Genomic-on-Asian-elephant-Tusk/blob/07.Pedigree-Heritability/S4 – Heritability Density Plot.png" />
 
 
 # Supplementary materials
