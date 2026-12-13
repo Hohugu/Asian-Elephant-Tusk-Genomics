@@ -1,0 +1,104 @@
+# Additional visualization script (created after the original S4 run).
+# Produces publication-ready h2 density plots for BOTH observed S4 models,
+# without refitting any model. Labels use exactly two decimal places.
+# Run from the Heritability directory, after scripts 43, 44 and 45.
+
+library(coda)
+
+root <- "short_long_threshold_nu1000_2026-12-08"
+models <- c("animal", "animal_regions")
+colors <- c(animal = "#3565A3", animal_regions = "#B73E40")
+labels <- c(animal = "Animal only", animal_regions = "Animal + regions")
+
+read_h2 <- function(model) {
+  paths <- file.path(root, paste0(model, "_chain", 1:3), "posterior.rds")
+  if (!all(file.exists(paths))) {
+    stop("Missing posterior.rds files for ", model, ": ",
+         paste(paths[!file.exists(paths)], collapse = ", "))
+  }
+  chains <- lapply(paths, readRDS)
+  if (!all(vapply(chains, function(x) "h2" %in% names(x), logical(1)))) {
+    stop("h2 column not found in ", model, " posterior files")
+  }
+  h <- unlist(lapply(chains, function(x) as.numeric(x$h2)), use.names = FALSE)
+  if (length(h) < 100 || any(!is.finite(h)) || any(h < 0 | h > 1)) {
+    stop("Invalid h2 posterior samples for ", model)
+  }
+  h
+}
+
+posterior <- lapply(models, read_h2)
+names(posterior) <- models
+
+stats <- lapply(posterior, function(h) {
+  hpd <- coda::HPDinterval(coda::as.mcmc(h), prob = 0.95)[1, ]
+  c(mean = mean(h), median = median(h),
+    HPD_lower = unname(hpd["lower"]), HPD_upper = unname(hpd["upper"]))
+})
+
+# One high-quality PDF per model, with the original 48 script's conventions.
+plot_single <- function(model) {
+  h <- posterior[[model]]
+  s <- stats[[model]]
+  den <- density(h, from = 0, to = 1, n = 2048)
+  out <- file.path(root, paste0("S4_h2_density_", model, "_2026-12-08.pdf"))
+  grDevices::pdf(out, width = 10, height = 6, useDingbats = FALSE)
+  par(mar = c(5, 5, 3.5, 1.5))
+  plot(den, xlim = c(0, 1), ylim = c(0, 1.18 * max(den$y)),
+       type = "n", xlab = expression(h^2), ylab = "Posterior density",
+       main = paste("S4 - Heritability:", labels[[model]]))
+  polygon(c(den$x[1], den$x, tail(den$x, 1)),
+          c(0, den$y, 0), col = adjustcolor(colors[[model]], alpha.f = 0.20),
+          border = NA)
+  lines(den, col = colors[[model]], lwd = 2.2)
+  abline(v = c(s["HPD_lower"], s["HPD_upper"]),
+         col = colors[[model]], lwd = 1.8)
+  abline(v = s["mean"], col = "black", lwd = 1.8, lty = 2)
+  abline(v = s["median"], col = "black", lwd = 1.8, lty = 3)
+  legend("topleft",
+         legend = c(sprintf("Mean = %.2f", s["mean"]),
+                    sprintf("Median = %.2f", s["median"]),
+                    sprintf("95%% HPD = [%.2f, %.2f]",
+                            s["HPD_lower"], s["HPD_upper"])),
+         col = c("black", "black", colors[[model]]),
+         lty = c(2, 3, 1), lwd = 2, bty = "n")
+  dev.off()
+  cat("Created:", out, "\n")
+}
+
+for (model in models) plot_single(model)
+
+# Optional direct density comparison (no shaded HPDs to avoid crowding).
+out <- file.path(root, "S4_h2_density_comparison_2026-12-08.pdf")
+curves <- lapply(posterior, function(h) density(h, from = 0, to = 1, n = 2048))
+grDevices::pdf(out, width = 10, height = 6, useDingbats = FALSE)
+par(mar = c(5, 5, 3.5, 1.5))
+plot(curves[[1]], type = "n", xlim = c(0, 1),
+     ylim = c(0, max(vapply(curves, function(d) max(d$y), numeric(1))) * 1.15),
+     xlab = expression(h^2), ylab = "Posterior density",
+     main = "S4 - Heritability: two models (updated pedigree)")
+for (model in models) {
+  lines(curves[[model]], col = colors[[model]], lwd = 2.5)
+  abline(v = stats[[model]]["mean"], col = colors[[model]], lty = 2, lwd = 1.5)
+}
+legend("topleft",
+       legend = vapply(models, function(model) {
+         s <- stats[[model]]
+         sprintf("%s: mean %.2f, HPD [%.2f, %.2f]",
+                 labels[[model]], s["mean"], s["HPD_lower"], s["HPD_upper"])
+       }, character(1)),
+       col = unname(colors[models]), lty = 1, lwd = 2.5, bty = "n")
+dev.off()
+cat("Created:", out, "\n")
+
+# Numeric report identical in substance to script 45, for convenience.
+summary_table <- data.frame(
+  model = models,
+  t(vapply(stats, unname, numeric(4))), row.names = NULL,
+  check.names = FALSE
+)
+names(summary_table) <- c("model", "mean", "median", "HPD_lower", "HPD_upper")
+write.table(summary_table,
+            file.path(root, "S4_h2_density_both_models_statistics.tsv"),
+            sep = "\t", quote = FALSE, row.names = FALSE)
+print(summary_table, row.names = FALSE, digits = 4)
