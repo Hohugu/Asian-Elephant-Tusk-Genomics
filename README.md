@@ -1,5 +1,6 @@
 # Pedigree and Heritability
 
+## Short-tusk vs Long-tusk
 I evaluated the narrow-sense heritability (h2) of tusk-type variation within the MTE Asian elephant population. Focusing on males, the dataset comprised 1,948 individuals, categorized into 362 short-tusk and 1,586 long-tusk males. Individuals with missing tusk-type data or unknown regional assignments were excluded from the phenotypic analysis. 
 To estimate the model, I accounted for genetic relationships using pedigree information containing 10,377 records (4,775 males, 5,547 females and 55 sexually unidentified individuals). 
 
