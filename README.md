@@ -14,7 +14,7 @@ Tusk type was modeled as a binary categorical trait (1=Short-tusk, 2=Long-tusk).
 Here, individuals with a liability below the threshold corresponds to short-tusk males while the opposite tends to long-tusk males. Consequently, heritability is estimated on liability scale and not directly on binary scale, due to the continuous variable inferring from observed categories and individuals relationships. The model included an intercept of 1 as a fixed effect and two random effects: an individual additive genetic effect structured by the pedigree relationship matrix and a camps effect. 
 
 In the model, the narrow-sense heritability was calculated as the ratio of additive genetic variance (VA) to total phenotypic variance (VP). VA represents the proportion of phenotypic variation attributable to cumulative allelic effects, which determines a population’s adaptive potential and its capacity to evolve in response to selection (de Villemereuil et al. 2019; Forester et al. 2022; Hoffmann et al. 2017).  The total phenotypic variance, VP comprises the sum of genetic, environmental, and residual variances. The narrow-sense heritability was expressed as follow : 
-H2 = VAVP = VAVA + Vregions + VR
+H2 = VA/VP = VA/VA + Vregions + VR
 
 where VA represents the additive genetic variance, Vregions is the variance associated with camps, and VR is the residual variance fixed at 1. I summarized the posterior distributions using their means, medians, and 95% highest posterior density (HPD) intervals.
 
