@@ -1,0 +1,63 @@
+# S4: prepare observed phenotype sample and full pedigree (2026-12-08)
+# Run from /scratch/project_2000886/Hoedric/GWAS_2025/Genetics_Analysis/Heritability
+
+source_file <- "Tusk_pedigree_2026-12-08.csv"
+input_dir <- "short_long_threshold_nu1000_2026-12-08/INPUTS"
+dir.create(input_dir, recursive = TRUE, showWarnings = FALSE)
+
+x <- read.csv(source_file, colClasses = "character",
+              na.strings = c("", "NA", "NULL"), stringsAsFactors = FALSE)
+needed <- c("animal", "dame", "sire", "tusk", "regions", "sex")
+stopifnot(all(needed %in% names(x)))
+
+clean <- function(v) {
+  v <- trimws(as.character(v))
+  v[v %in% c("", "NA", "NULL")] <- NA_character_
+  v
+}
+for (v in needed) x[[v]] <- clean(x[[v]])
+
+stopifnot(!anyNA(x$animal), !anyDuplicated(x$animal))
+stopifnot(all(na.omit(x$tusk) %in% c("0", "1", "2")))
+stopifnot(all(na.omit(x$sex) %in% c("M", "F")))
+
+# Pedigree: keep ALL individuals, including females, tuskless and unknown phenotypes.
+ped <- data.frame(animal = x$animal, dam = x$dame, sire = x$sire)
+
+# Check that mother/father identifiers have the expected sex when known.
+for (info in list(c("dam", "F"), c("sire", "M"))) {
+  parents <- unique(na.omit(ped[[info[1]]]))
+  known_sex <- x$sex[match(parents, x$animal)]
+  if (any(!is.na(known_sex) & known_sex != info[2])) {
+    stop("Contradiction between sex and pedigree column: ", info[1])
+  }
+}
+
+# Observed model: MALES with short/long tusks (1/2) AND known region.
+keep <- !is.na(x$sex) & x$sex == "M" &
+        !is.na(x$tusk) & x$tusk %in% c("1", "2") &
+        !is.na(x$regions)
+d <- x[keep, , drop = FALSE]
+d$tusk_offspring <- d$tusk
+d$dam <- d$dame
+d <- d[, c("animal", "dam", "sire", "tusk_offspring", "regions")]
+
+stopifnot(nrow(ped) == 10377L, nrow(d) == 1948L,
+          sum(d$tusk_offspring == "1") == 362L,
+          sum(d$tusk_offspring == "2") == 1586L,
+          length(unique(d$regions)) == 57L,
+          !anyDuplicated(d$animal))
+
+write.csv(ped, file.path(input_dir, "Tusk_full_pedigree_2026-12-08.csv"),
+          row.names = FALSE, na = "NA")
+write.csv(d, file.path(input_dir, "Tusk_short_long_males_2026-12-08.csv"),
+          row.names = FALSE, na = "NA")
+
+cat("Full pedigree:", nrow(ped), "individuals\n")
+cat("Males with tusk 1/2, known region:", nrow(d), "\n")
+cat("Short (1):", sum(d$tusk_offspring == "1"), "\n")
+cat("Long  (2):", sum(d$tusk_offspring == "2"), "\n")
+cat("Regions:", length(unique(d$regions)), "\n")
+cat("Tusk 1/2 males excluded for missing region:",
+    sum(x$sex == "M" & x$tusk %in% c("1", "2") & is.na(x$regions), na.rm = TRUE), "\n")
+cat("Files written to:", input_dir, "\n")
